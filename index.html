@@ -90,9 +90,9 @@
     </section>
 
     <section class="section" id="view-settings">
-      <div class="section-heading"><div><h2>Device Setup</h2><p>Choose demo mode or connect a JSON endpoint exposed by your ESP32.</p></div></div>
+      <div class="section-heading"><div><h2>Device Setup</h2><p>Choose demo mode, a local ESP32 API, or a cloud Firebase stream.</p></div></div>
       <div class="grid settings-grid">
-        <article class="panel"><h3>Data source</h3><div class="field"><label for="sourceMode">Connection mode</label><select id="sourceMode"><option value="demo">Demo data (preview)</option><option value="esp32">ESP32 local API</option></select></div><div class="field" id="endpointField"><label for="endpoint">ESP32 API URL</label><input id="endpoint" type="url" placeholder="http://192.168.1.50/api/readings" autocomplete="url" /></div><div class="field"><label for="polling">Refresh interval</label><select id="polling"><option value="3">Every 3 seconds</option><option value="5">Every 5 seconds</option><option value="10">Every 10 seconds</option><option value="30">Every 30 seconds</option></select></div><div class="actions"><button class="btn" id="saveSettings">Save & connect</button><button class="btn ghost" id="testConnection">Test connection</button></div><div class="config-note"><b>Expected JSON response</b><br><code>{"temperature":24.8,"humidity":58,"gas":312,"timestamp":"2026-12-17T12:30:00Z"}</code><br><br>The ESP32 endpoint must return these fields and allow browser requests (CORS). The gas field should be the raw analog reading, not an uncalibrated ppm value.</div></article>
+        <article class="panel"><h3>Data source</h3><div class="field"><label for="sourceMode">Connection mode</label><select id="sourceMode"><option value="demo">Demo data (preview)</option><option value="esp32">ESP32 local API</option><option value="firebase">Firebase Realtime Database</option></select></div><div class="field" id="endpointField"><label for="endpoint">ESP32 API URL</label><input id="endpoint" type="url" placeholder="http://192.168.1.50/api/readings" autocomplete="url" /></div><div id="firebaseFields" class="hidden"><div class="field"><label for="databaseUrl">Firebase Realtime Database URL</label><input id="databaseUrl" type="url" placeholder="https://your-project-default-rtdb.firebaseio.com" autocomplete="url" /></div><div class="field"><label for="firebasePath">Database path</label><input id="firebasePath" type="text" value="freshbite/latest" placeholder="freshbite/latest" /></div><div class="config-note">The website reads the latest sensor record as a live stream. Configure Firebase so this path is publicly readable, while write access is restricted to the ESP32 device account. Do not use public write access.</div></div><div class="field"><label for="polling">Refresh interval</label><select id="polling"><option value="3">Every 3 seconds</option><option value="5">Every 5 seconds</option><option value="10">Every 10 seconds</option><option value="30">Every 30 seconds</option></select></div><div class="actions"><button class="btn" id="saveSettings">Save & connect</button><button class="btn ghost" id="testConnection">Test connection</button></div><div class="config-note"><b>Expected JSON response</b><br><code>{"temperature":24.8,"humidity":58,"gas":312,"timestamp":"2026-12-17T12:30:00Z"}</code><br><br>The ESP32 endpoint must return these fields and allow browser requests (CORS). The gas field should be the raw analog reading, not an uncalibrated ppm value.</div></article>
         <article class="panel"><h3>Connection checklist</h3><div class="status-list" style="margin-top:10px"><div class="status-row"><div class="status-name">1. ESP32 connected to Wi-Fi</div><span class="state off" id="checkWifi">Not checked</span></div><div class="status-row"><div class="status-name">2. API endpoint responds</div><span class="state off" id="checkApi">Not checked</span></div><div class="status-row"><div class="status-name">3. JSON fields recognized</div><span class="state off" id="checkJson">Not checked</span></div></div><div class="config-note"><b>Network note</b><br>For the first test, open this dashboard and the ESP32 on the same Wi-Fi network. A website hosted on HTTPS may be blocked by the browser from calling an ESP32 HTTP address. For remote monitoring over the internet, a secure cloud data endpoint (such as Firebase) and matching ESP32 firmware are needed.</div><div class="field"><label for="gasLabel">Gas sensor label</label><select id="gasLabel"><option>MQ gas sensor</option><option>MQ-2</option><option>MQ-135</option></select><div class="help">This changes the dashboard label only; it does not change the physical sensor or its calibration.</div></div></article>
       </div>
     </section>
@@ -104,7 +104,7 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  const state = {mode:'demo', endpoint:'', interval:3, timer:null, latest:null, history:[], gasLabel:'MQ gas sensor', lastError:''};
+  const state = {mode:'demo', endpoint:'', databaseUrl:'', firebasePath:'freshbite/latest', firebaseStream:null, interval:3, timer:null, latest:null, history:[], gasLabel:'MQ gas sensor', lastError:''};
   const demoBase = [
     [24.1,56,298],[24.2,57,301],[24.4,57,305],[24.3,58,307],[24.5,59,309],[24.6,58,310],
     [24.7,59,308],[24.8,58,312],[24.9,60,315],[24.7,59,311],[24.8,58,312],[24.8,58,312]
@@ -118,8 +118,9 @@
     const gas = Number(raw.gas ?? raw.mq ?? raw.gas_adc ?? raw.adc);
     if(!validNumber(temperature)||!validNumber(humidity)||!validNumber(gas)) throw new Error('The JSON response must include numeric temperature, humidity, and gas fields.');
     if(humidity<0||humidity>100) throw new Error('Humidity must be between 0 and 100 percent.');
-    const timestamp = raw.timestamp ? new Date(raw.timestamp) : new Date();
-    return {temperature,humidity,gas,timestamp:Number.isNaN(timestamp.getTime())?new Date():timestamp,source:state.mode==='demo'?'Demo':'ESP32'};
+    const timeValue = raw.timestamp ?? raw.ts ?? raw.time;
+    const timestamp = timeValue ? new Date(typeof timeValue==='number' && timeValue < 1000000000000 ? timeValue*1000 : timeValue) : new Date();
+    return {temperature,humidity,gas,timestamp:Number.isNaN(timestamp.getTime())?new Date():timestamp,source:state.mode==='demo'?'Demo':(state.mode==='firebase'?'Firebase':'ESP32')};
   }
   function pushReading(reading){state.latest=reading;state.history.unshift(reading);if(state.history.length>100)state.history.length=100;render();}
   function render(){
@@ -128,20 +129,20 @@
     ['humidity','mHumidity'].forEach(id=>$(id).textContent=r.humidity.toFixed(1).replace(/\.0$/,''));
     ['gas','mGas'].forEach(id=>$(id).textContent=Math.round(r.gas));
     $('lastUpdate').textContent=r.source==='Demo'?'Sample data':nowLabel(r.timestamp);
-    $('connectionText').textContent=r.source==='Demo'?'Demo mode · Not connected to hardware':'ESP32 data · Connected';
+    $('connectionText').textContent=r.source==='Demo'?'Demo mode · Not connected to hardware':(r.source==='Firebase'?'ESP32 → Firebase · Live stream':'ESP32 data · Connected');
     $('temperatureFoot').textContent=$('humidityFoot').textContent=r.source==='Demo'?'DHT22 · Sample reading':'DHT22 · Live device reading';
     $('gasFoot').textContent=`${state.gasLabel} · Raw ADC · Not ppm`;
-    $('sourceDetail').textContent=r.source==='Demo'?'Demo simulator':'ESP32 API';
+    $('sourceDetail').textContent=r.source==='Demo'?'Demo simulator':(r.source==='Firebase'?'Firebase RTDB stream':'ESP32 local API');
     $('receivedDetail').textContent=nowLabel(r.timestamp);
-    $('intervalDetail').textContent=`${state.interval} seconds`;
-    $('sideEndpoint').textContent=state.mode==='demo'?'Waiting for a device connection.':state.endpoint;
+    $('intervalDetail').textContent=state.mode==='firebase'?'Live stream':`${state.interval} seconds`;
+    $('sideEndpoint').textContent=state.mode==='demo'?'Waiting for a device connection.':(state.mode==='firebase'?`${state.databaseUrl}/${state.firebasePath}`:state.endpoint);
     $('sideStatus').innerHTML=r.source==='Demo'?'<i class="dot"></i>Demo':'<i class="dot" style="background:#9bd27e"></i>Online';
-    $('modePill').innerHTML=r.source==='Demo'?'<i class="dot"></i><span>DEMO DATA</span>':'<i class="dot" style="background:#78b96c"></i><span>DEVICE CONNECTED</span>';
+    $('modePill').innerHTML=r.source==='Demo'?'<i class="dot"></i><span>DEMO DATA</span>':(r.source==='Firebase'?'<i class="dot" style="background:#78b96c"></i><span>CLOUD LINK LIVE</span>':'<i class="dot" style="background:#78b96c"></i><span>DEVICE CONNECTED</span>');
     $('demoNotice').classList.toggle('hidden',r.source!=='Demo');
     $('healthBadge').textContent=r.source==='Demo'?'DEMO':'ONLINE';$('healthBadge').className='state '+(r.source==='Demo'?'warn':'');
     $('espState').textContent=r.source==='Demo'?'Demo':'Online';$('espState').className='state '+(r.source==='Demo'?'off':'');
     $('dhtState').textContent=r.source==='Demo'?'Sample':'Active';$('mqState').textContent=r.source==='Demo'?'Sample':'Active';
-    $('liveLabel').textContent=r.source==='Demo'?'DEMO DATA':'LIVE DEVICE';$('liveLabel').className='state '+(r.source==='Demo'?'warn':'');
+    $('liveLabel').textContent=r.source==='Demo'?'DEMO DATA':(r.source==='Firebase'?'CLOUD LIVE':'LIVE DEVICE');$('liveLabel').className='state '+(r.source==='Demo'?'warn':'');
     drawAllCharts();renderHistory();
   }
   function demoReading(){
@@ -159,7 +160,55 @@
       if(showMessage)toast('ESP32 data received successfully.');return true;
     }catch(error){state.lastError=error.name==='AbortError'?'Connection timed out.':error.message;$('checkApi').textContent='Failed';$('checkApi').className='state warn';$('checkJson').textContent='Not verified';$('checkJson').className='state off';if(showMessage)toast(state.lastError);return false;}
   }
-  function startLoop(){clearInterval(state.timer);if(state.mode==='demo'){pushReading(demoReading());state.timer=setInterval(()=>pushReading(demoReading()),state.interval*1000);}else{fetchDevice();state.timer=setInterval(()=>fetchDevice(),state.interval*1000);}}
+  function databaseReadUrl(){
+    const base=state.databaseUrl.trim().replace(/\/+$/,'');
+    const path=state.firebasePath.trim().replace(/^\/+|\/+$/g,'').split('/').filter(Boolean).map(encodeURIComponent).join('/');
+    if(!base||!path)throw new Error('Enter the Firebase database URL and path.');
+    const parsed=new URL(base);if(parsed.protocol!=='https:')throw new Error('Firebase database URL must use HTTPS.');
+    return `${base}/${path}.json`;
+  }
+  function disconnectFirebase(){if(state.firebaseStream){state.firebaseStream.close();state.firebaseStream=null;}}
+  function setFirebaseChecks(apiText,jsonText,connected=false){
+    $('checkWifi').textContent=connected?'Cloud reachable':'Waiting';$('checkWifi').className='state '+(connected?'':'off');
+    $('checkApi').textContent=apiText;$('checkApi').className='state '+(connected?'':'warn');
+    $('checkJson').textContent=jsonText;$('checkJson').className='state '+(jsonText==='Valid'?'':'off');
+  }
+  async function fetchFirebaseOnce(showMessage=false){
+    try{
+      const url=databaseReadUrl();
+      const response=await fetch(url,{method:'GET',cache:'no-store',headers:{'Accept':'application/json'}});
+      if(!response.ok)throw new Error(`Firebase returned HTTP ${response.status}. Check the database URL and read rules.`);
+      const raw=await response.json();
+      if(raw===null){setFirebaseChecks('Waiting for first reading','Waiting',true);state.lastError='';if(showMessage)toast('Firebase is reachable. Waiting for the ESP32 first upload.');return true;}
+      const r=normalize(raw);r.source='Firebase';pushReading(r);setFirebaseChecks('Responding','Valid',true);state.lastError='';
+      if(showMessage)toast('Firebase is reachable and the latest reading was received.');return true;
+    }catch(error){state.lastError=error.message;setFirebaseChecks('Failed','Not verified',false);if(showMessage)toast(state.lastError);return false;}
+  }
+  async function connectFirebase(showMessage=false){
+    disconnectFirebase();
+    let url;try{url=databaseReadUrl();}catch(error){if(showMessage)toast(error.message);return false;}
+    const ok=await fetchFirebaseOnce(showMessage);
+    if(!ok)return false;
+    const stream=new EventSource(url);state.firebaseStream=stream;
+    const receive=event=>{
+      try{
+        const packet=JSON.parse(event.data);
+        if(packet && packet.path==='/' && packet.data && typeof packet.data==='object'){
+          const reading=normalize(packet.data);reading.source='Firebase';pushReading(reading);setFirebaseChecks('Streaming','Valid',true);
+        }else if(packet && packet.data && typeof packet.data==='object'){
+          fetchFirebaseOnce(false);
+        }
+      }catch(error){state.lastError='Received an invalid Firebase reading: '+error.message;setFirebaseChecks('Data error','Invalid',false);}
+    };
+    stream.addEventListener('put',receive);stream.addEventListener('patch',receive);
+    stream.addEventListener('cancel',()=>{state.lastError='Firebase stream was cancelled. Check database rules.';setFirebaseChecks('Cancelled','Not verified',false);});
+    stream.addEventListener('auth_revoked',()=>{state.lastError='Firebase read permission was revoked.';setFirebaseChecks('Access denied','Not verified',false);});
+    stream.onopen=()=>setFirebaseChecks('Streaming','Valid',true);
+    stream.onerror=()=>{if(stream.readyState===EventSource.CLOSED)setFirebaseChecks('Disconnected','Not verified',false);};
+    if(showMessage)toast('Firebase live stream connected.');
+    return true;
+  }
+  function startLoop(){clearInterval(state.timer);disconnectFirebase();if(state.mode==='demo'){pushReading(demoReading());state.timer=setInterval(()=>pushReading(demoReading()),state.interval*1000);}else if(state.mode==='esp32'){fetchDevice();state.timer=setInterval(()=>fetchDevice(),state.interval*1000);}else{connectFirebase(false);}}
   function renderHistory(){const body=$('historyBody');body.innerHTML='';$('historyCount').textContent=`${state.history.length} readings`;if(!state.history.length){$('emptyHistory').classList.remove('hidden');return;}$('emptyHistory').classList.add('hidden');state.history.slice(0,40).forEach(r=>{const tr=document.createElement('tr');[nowLabel(r.timestamp),`${r.temperature.toFixed(1)} °C`,`${r.humidity.toFixed(1)} %`,Math.round(r.gas),r.source].forEach(v=>{const td=document.createElement('td');td.textContent=v;tr.appendChild(td)});body.appendChild(tr)});}
   function drawChart(canvasId){const canvas=$(canvasId);if(!canvas)return;const rect=canvas.getBoundingClientRect();if(!rect.width||!rect.height)return;const dpr=Math.min(window.devicePixelRatio||1,2);canvas.width=Math.round(rect.width*dpr);canvas.height=Math.round(rect.height*dpr);const ctx=canvas.getContext('2d');ctx.scale(dpr,dpr);const w=rect.width,h=rect.height;ctx.clearRect(0,0,w,h);const points=state.history.slice(0,Number($('chartRange')?.value||24)).reverse();const pad={l:34,r:12,t:15,b:25};const cw=w-pad.l-pad.r,ch=h-pad.t-pad.b;
     ctx.font='10px system-ui';ctx.fillStyle='#89968d';ctx.strokeStyle='#e9eee6';ctx.lineWidth=1;for(let i=0;i<5;i++){const y=pad.t+ch*i/4;ctx.beginPath();ctx.moveTo(pad.l,y);ctx.lineTo(w-pad.r,y);ctx.stroke();ctx.fillText(String(30-i*7),3,y+3)}
@@ -171,23 +220,32 @@
   function drawAllCharts(){drawChart('trendChart');drawChart('monitorChart')}
   function showView(name){document.querySelectorAll('.section').forEach(s=>s.classList.remove('active'));$('view-'+name).classList.add('active');document.querySelectorAll('.nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===name));const titles={overview:'Overview',monitor:'Live Monitor',history:'Reading History',packaging:'Packaging Design',settings:'Device Setup'};$('pageTitle').textContent=titles[name];if(name==='monitor'||name==='overview')setTimeout(drawAllCharts,30);}
   document.querySelectorAll('.nav button').forEach(b=>b.addEventListener('click',()=>showView(b.dataset.view)));
-  function loadSettings(){try{const saved=JSON.parse(localStorage.getItem('freshbite-settings')||'{}');if(saved.endpoint)state.endpoint=saved.endpoint;if(saved.interval)state.interval=saved.interval;if(saved.gasLabel)state.gasLabel=saved.gasLabel;if(saved.mode==='esp32')state.mode='esp32';}catch{}$('endpoint').value=state.endpoint;$('polling').value=String(state.interval);$('sourceMode').value=state.mode;$('gasLabel').value=state.gasLabel;}
-  $('sourceMode').addEventListener('change',()=>{$('endpointField').classList.toggle('hidden',$('sourceMode').value!=='esp32')});
+  function loadSettings(){try{const saved=JSON.parse(localStorage.getItem('freshbite-settings')||'{}');if(saved.endpoint)state.endpoint=saved.endpoint;if(saved.databaseUrl)state.databaseUrl=saved.databaseUrl;if(saved.firebasePath)state.firebasePath=saved.firebasePath;if(saved.interval)state.interval=saved.interval;if(saved.gasLabel)state.gasLabel=saved.gasLabel;if(['esp32','firebase'].includes(saved.mode))state.mode=saved.mode;}catch{}$('endpoint').value=state.endpoint;$('databaseUrl').value=state.databaseUrl;$('firebasePath').value=state.firebasePath;$('polling').value=String(state.interval);$('sourceMode').value=state.mode;$('gasLabel').value=state.gasLabel;}
+  function updateSourceFields(){const mode=$('sourceMode').value;$('endpointField').classList.toggle('hidden',mode!=='esp32');$('firebaseFields').classList.toggle('hidden',mode!=='firebase');}
+  $('sourceMode').addEventListener('change',updateSourceFields);
   $('saveSettings').addEventListener('click',()=>{
-    const mode=$('sourceMode').value,endpoint=$('endpoint').value.trim(),interval=Number($('polling').value);
+    const mode=$('sourceMode').value,endpoint=$('endpoint').value.trim(),databaseUrl=$('databaseUrl').value.trim(),firebasePath=$('firebasePath').value.trim(),interval=Number($('polling').value);
     if(mode==='esp32'){try{const u=new URL(endpoint);if(!['http:','https:'].includes(u.protocol))throw 0;}catch{toast('Enter a valid ESP32 URL, including http:// or https://');return;}}
-    state.mode=mode;state.endpoint=endpoint;state.interval=interval;state.gasLabel=$('gasLabel').value;
-    localStorage.setItem('freshbite-settings',JSON.stringify({mode:state.mode,endpoint:state.endpoint,interval:state.interval,gasLabel:state.gasLabel}));
-    if(mode==='demo'){state.history=[];startLoop();toast('Demo mode enabled.');}else{clearInterval(state.timer);state.history=[];fetchDevice(true).then(ok=>{if(ok)state.timer=setInterval(()=>fetchDevice(),state.interval*1000);});}
-    render();
+    if(mode==='firebase'){try{state.databaseUrl=databaseUrl;state.firebasePath=firebasePath;databaseReadUrl();}catch(error){toast(error.message);return;}}
+    state.mode=mode;state.endpoint=endpoint;state.databaseUrl=databaseUrl;state.firebasePath=firebasePath;state.interval=interval;state.gasLabel=$('gasLabel').value;
+    localStorage.setItem('freshbite-settings',JSON.stringify({mode:state.mode,endpoint:state.endpoint,databaseUrl:state.databaseUrl,firebasePath:state.firebasePath,interval:state.interval,gasLabel:state.gasLabel}));
+    clearInterval(state.timer);disconnectFirebase();state.history=[];
+    if(mode==='demo'){startLoop();toast('Demo mode enabled.');}
+    else if(mode==='esp32'){fetchDevice(true).then(ok=>{if(ok)state.timer=setInterval(()=>fetchDevice(),state.interval*1000);});}
+    else{connectFirebase(true);}
+    updateSourceFields();
   });
-  $('testConnection').addEventListener('click',()=>{state.endpoint=$('endpoint').value.trim();if(!state.endpoint){toast('Enter the ESP32 API URL first.');return;}state.mode='esp32';fetchDevice(true)});
+  $('testConnection').addEventListener('click',()=>{
+    const mode=$('sourceMode').value;
+    if(mode==='firebase'){state.databaseUrl=$('databaseUrl').value.trim();state.firebasePath=$('firebasePath').value.trim();connectFirebase(true);return;}
+    state.endpoint=$('endpoint').value.trim();if(!state.endpoint){toast('Enter the ESP32 API URL first.');return;}state.mode='esp32';fetchDevice(true);
+  });
   $('quickConnect').addEventListener('click',()=>showView('settings'));
-  $('refreshNow').addEventListener('click',()=>state.mode==='demo'?(pushReading(demoReading()),toast('Demo sample refreshed.')):fetchDevice(true));
+  $('refreshNow').addEventListener('click',()=>state.mode==='demo'?(pushReading(demoReading()),toast('Demo sample refreshed.')):(state.mode==='firebase'?fetchFirebaseOnce(true):fetchDevice(true)));
   $('chartRange').addEventListener('change',drawAllCharts);window.addEventListener('resize',drawAllCharts);
   $('clearHistory').addEventListener('click',()=>{state.history=[];renderHistory();drawAllCharts();toast('Session history cleared.');});
   $('exportCsv').addEventListener('click',()=>{if(!state.history.length){toast('There are no readings to export.');return;}const rows=[['timestamp','temperature_c','humidity_percent','gas_adc','source'],...state.history.map(r=>[r.timestamp.toISOString(),r.temperature,r.humidity,r.gas,r.source])];const csv=rows.map(row=>row.map(v=>`"${String(v).replace(/"/g,'""')}"`).join(',')).join('\n');const blob=new Blob([csv],{type:'text/csv;charset=utf-8'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='freshbite-readings.csv';a.click();URL.revokeObjectURL(url);});
-  loadSettings();$('endpointField').classList.toggle('hidden',state.mode!=='esp32');startLoop();
+  loadSettings();updateSourceFields();startLoop();
 })();
 </script>
 </body>
