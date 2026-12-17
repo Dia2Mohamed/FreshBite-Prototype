@@ -43,19 +43,19 @@ void printFirebaseResult(AsyncResult &result) {
   if (!result.isResult()) return;
 
   if (result.isEvent()) {
-    Firebase.printf("Firebase event: %s | code: %d\\n",
+    Firebase.printf("Firebase event: %s | code: %d\n",
                     result.eventLog().message().c_str(),
                     result.eventLog().code());
   }
 
   if (result.isError()) {
-    Firebase.printf("Firebase error: %s | code: %d\\n",
+    Firebase.printf("Firebase error: %s | code: %d\n",
                     result.error().message().c_str(),
                     result.error().code());
   }
 
   if (result.available()) {
-    Firebase.printf("Firebase response: %s\\n", result.c_str());
+    Firebase.printf("Firebase response: %s\n", result.c_str());
   }
 }
 
@@ -165,7 +165,7 @@ void loop() {
     char json[160];
     const int jsonLength = snprintf(
       json, sizeof(json),
-      "{\\\"temperature\\\":%.1f,\\\"humidity\\\":%.1f,\\\"gas\\\":%d,\\\"timestamp\\\":%llu}",
+      "{\"temperature\":%.1f,\"humidity\":%.1f,\"gas\":%d,\"timestamp\":%llu}",
       temperature, humidity, gasRaw, timestampMs
     );
     if (jsonLength <= 0 || jsonLength >= (int)sizeof(json)) {
