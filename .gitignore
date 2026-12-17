@@ -1,0 +1,8 @@
+# Local ESP32 credentials
+esp32/secrets.h
+
+# Arduino build/editor files
+**/build/
+**/.pio/
+*.bin
+*.elf
